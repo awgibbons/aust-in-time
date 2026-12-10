@@ -47,6 +47,9 @@ It also works in any desktop browser. Right-click a button for what a long press
 - **Tap a day** in History to see its timeline: when each timer started and stopped, the gaps
   in between, and any time you changed by hand. The colored bar on each day shows the same at a
   glance. Days tracked before the timeline was added only have totals.
+- **Tap a stretch** on a day's timeline to fix it: change when it started or stopped, give it
+  to another project, or delete it. The day's totals follow, and the change is listed under
+  "Changed by hand". This works for past days and for today, except the timer still running.
 
 A timer keeps counting while the app is closed or the phone is locked; it only remembers when
 it was started.
@@ -69,7 +72,9 @@ it was started.
 - A day is saved to History the first time the app is opened after midnight (or at midnight if
   it is open). A timer left running overnight is counted up to midnight for the old day and
   carries on into the new one. If it is left running for several days without the app being
-  opened, the days in between are not recorded.
+  opened, the days in between are not recorded. To fix a forgotten timer, open each day in
+  History and tap the stretch: set when it really stopped on the first day, and delete it on
+  the next (stop the timer first if it is still running).
 
 ## Run your own copy
 

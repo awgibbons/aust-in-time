@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  PROJECT_COUNT, dayAsText, dayOf, describe, displayName, elapsed, exportBackup, formatDuration, freshData,
-  minutesOf, normalize, offTimeline, parseBackup, rollover, segmentsAt, setElapsed, startOfDay, stop, tap,
-  timelineAsText, timelineAxis, timelineRows, todayRecord, total, transfer,
+  PROJECT_COUNT, dayAsText, dayOf, describe, describeEdit, displayName, editStretch, elapsed, exportBackup,
+  formatDuration, freshData, minutesOf, normalize, offTimeline, parseBackup, rollover, segmentsAt, setElapsed,
+  startOfDay, stop, stretchProblem, tap, timeField, timeOnDay, timelineAsText, timelineAxis, timelineRows,
+  todayRecord, total, transfer,
 } from '../core.js';
 
 const MIN = 60_000;
@@ -307,4 +308,152 @@ test('changes and the timeline as text', () => {
     '10:00\t10:15\tCalls\t0:15:00',
     '10:20\tMoved 0:10:00 from Email to Calls',
   ].join('\n'));
+});
+
+// ---------- fixing and deleting stretches ----------
+
+const clock = (ms) => `${new Date(ms).getHours()}:${String(new Date(ms).getMinutes()).padStart(2, '0')}`;
+const DAY5 = '2026-11-05';
+const DAY6 = '2026-11-06';
+
+test('a timer left running overnight can be fixed on both days', () => {
+  // Started at 3 PM, forgotten until 9 AM the next day.
+  let d = tap(freshData(at(15)), 0, at(15));
+  d = rollover(d, at(9, 0, 6));
+  const overnight = { project: 0, start: at(15), end: startOfDay(DAY6) };
+  assert.deepEqual(d.history[DAY5].segments, [overnight]);
+  assert.equal(d.history[DAY5].totals[0], 9 * HOUR);
+
+  // Yesterday: it really stopped at 5:30 PM.
+  const fixed = { project: 0, start: at(15), end: at(17, 30) };
+  d = editStretch(d, DAY5, overnight, fixed, at(9, 5, 6));
+  assert.deepEqual(d.history[DAY5].segments, [fixed]);
+  assert.equal(d.history[DAY5].totals[0], 150 * MIN);
+  assert.deepEqual(d.history[DAY5].edits, [{ at: at(9, 5, 6), before: overnight, after: fixed }]);
+  assert.equal(offTimeline(d.history[DAY5]), 0);
+  assert.equal(d.running, 0, 'the timer still running today is left alone');
+
+  // Today: stop it, then delete the stretch since midnight.
+  d = stop(d, at(9, 10, 6));
+  const morning = { project: 0, start: startOfDay(DAY6), end: at(9, 10, 6) };
+  assert.deepEqual(d.segments, [morning]);
+  d = editStretch(d, DAY6, morning, null, at(9, 11, 6));
+  assert.deepEqual(d.segments, []);
+  assert.equal(total(d, at(9, 12, 6)), 0);
+  assert.deepEqual(d.edits, [{ at: at(9, 11, 6), before: morning, after: null }]);
+
+  // Today's edits go into history with the day.
+  const next = rollover(d, at(9, 0, 7));
+  assert.deepEqual(next.history[DAY5].edits.length, 1);
+  assert.deepEqual(next.edits, []);
+});
+
+test('a running timer is untouched by fixing an earlier stretch today', () => {
+  let d = tap(freshData(at(9)), 0, at(9));
+  d = tap(d, 1, at(10));
+  const first = { project: 0, start: at(9), end: at(10) };
+  d = editStretch(d, DAY5, first, { project: 0, start: at(9, 15), end: at(10) }, at(11));
+  assert.equal(d.running, 1);
+  assert.equal(d.started, at(10));
+  assert.equal(elapsed(d, 1, at(11)), HOUR);
+  assert.equal(elapsed(d, 0, at(11)), 45 * MIN);
+});
+
+test('a stretch can be given to another project', () => {
+  let d = tap(tap(freshData(at(9)), 0, at(9)), 0, at(10));
+  d = editStretch(d, DAY5, { project: 0, start: at(9), end: at(10) }, { project: 3, start: at(9), end: at(10) }, at(11));
+  assert.equal(elapsed(d, 0, at(11)), 0);
+  assert.equal(elapsed(d, 3, at(11)), HOUR);
+  d = { ...d, names: names('Email', '', '', 'Calls') };
+  assert.equal(describeEdit(d.edits[0], todayRecord(d, at(11)).names, clock), 'Changed Email 9:00 – 10:00 to Calls 9:00 – 10:00');
+});
+
+test('stretches that would not make sense are refused', () => {
+  let d = tap(tap(freshData(at(9)), 0, at(9)), 0, at(10));
+  d = tap(tap(d, 1, at(11)), 1, at(12));
+  d = tap(d, 2, at(13)); // still running
+  d = { ...d, names: names('Email', 'Calls') };
+  const first = { project: 0, start: at(9), end: at(10) };
+  const problem = (change, now = at(14)) => stretchProblem(d, DAY5, first, change, now, clock);
+  assert.equal(problem({ project: 0, start: at(9), end: at(11, 30) }), 'It would overlap Calls, 11:00 – 12:00.');
+  assert.equal(problem({ project: 0, start: at(10), end: at(9) }), 'It has to stop after it starts.');
+  assert.equal(problem({ project: 0, start: at(9), end: at(9) }), 'It has to stop after it starts.');
+  assert.equal(problem({ project: 0, start: at(23), end: at(1, 0, 6) }), 'It has to stay within this day.');
+  assert.equal(problem({ project: 0, start: at(12, 30), end: at(13, 30) }), 'It would overlap the timer running since 13:00.');
+  assert.equal(problem({ project: 12, start: at(9), end: at(10) }), 'Pick a project.');
+  assert.equal(problem({ project: 0, start: at(9), end: at(10, 30) }), null);
+  assert.equal(problem(null), null);
+  assert.equal(stretchProblem(d, DAY5, { ...first, end: at(10, 1) }, null, at(14), clock),
+    'This stretch has changed since you opened it. Close and try again.');
+  assert.equal(stretchProblem(d, '2026-10-01', first, null, at(14), clock), 'Nothing is saved for this day.');
+  // Refused changes leave the data as it was.
+  assert.equal(editStretch(d, DAY5, first, { project: 0, start: at(9), end: at(11, 30) }, at(14)), d);
+  // With nothing running, today's stretches still can't stop in the future.
+  const stopped = stop(d, at(14));
+  assert.equal(stretchProblem(stopped, DAY5, { project: 2, start: at(13), end: at(14) },
+    { project: 2, start: at(13), end: at(15) }, at(14), clock), "It can't stop later than now.");
+});
+
+test('totals still equal the stretches plus the changes made by hand after fixing stretches', () => {
+  let d = tap(freshData(at(8)), 0, at(8));
+  d = tap(d, 1, at(9));
+  d = transfer(d, 0, 2, 10 * MIN, at(9, 30));
+  d = tap(d, 0, at(10));
+  d = stop(d, at(11));
+  d = editStretch(d, DAY5, { project: 1, start: at(9), end: at(10) }, { project: 1, start: at(9, 20), end: at(9, 50) }, at(12));
+  d = editStretch(d, DAY5, { project: 0, start: at(10), end: at(11) }, { project: 2, start: at(10), end: at(10, 30) }, at(12));
+  const record = todayRecord(d, at(12));
+  for (let p = 0; p < PROJECT_COUNT; p++) {
+    const ran = sum(record.segments.filter((s) => s.project === p).map((s) => s.end - s.start));
+    const given = sum(record.adjustments.filter((a) => a.project === p).map((a) => a.delta));
+    const taken = sum(record.adjustments.filter((a) => a.from === p).map((a) => a.delta));
+    assert.equal(record.totals[p], ran + given - taken, `project ${p}`);
+  }
+  assert.equal(offTimeline(record), 0);
+});
+
+test('deleting a stretch never takes a total below zero', () => {
+  let d = tap(tap(freshData(at(9)), 0, at(9)), 0, at(12));
+  d = setElapsed(d, 0, HOUR, at(12));
+  d = editStretch(d, DAY5, { project: 0, start: at(9), end: at(12) }, null, at(13));
+  assert.equal(elapsed(d, 0, at(13)), 0);
+});
+
+test('edits are kept by saving, backups and older data', () => {
+  let d = tap(tap(freshData(at(9)), 0, at(9)), 0, at(10));
+  d = editStretch(d, DAY5, { project: 0, start: at(9), end: at(10) }, null, at(11));
+  assert.deepEqual(normalize(JSON.parse(JSON.stringify(d)), at(11)), d);
+  assert.deepEqual(parseBackup(exportBackup(d, at(11)), at(11)), d);
+  const junk = normalize({ ...d, edits: [null, { at: 1, before: { project: 99, start: 1, end: 2 } }, { at: 'x' }] }, at(11));
+  assert.deepEqual(junk.edits, []);
+  // Data saved before edits existed has none.
+  const { edits, ...older } = d;
+  const upgraded = normalize({ ...older, v: 2, history: { [DAY5]: { names: names(), totals: totals(HOUR) } } }, at(11));
+  assert.deepEqual(upgraded.edits, []);
+  assert.deepEqual(upgraded.history[DAY5].edits, []);
+  assert.equal(upgraded.v, 3);
+});
+
+test('edits as text, dated when made on a later day', () => {
+  const record = {
+    names: names('Email'), totals: totals(150 * MIN),
+    segments: [{ project: 0, start: at(15), end: at(17, 30) }],
+    adjustments: [],
+    edits: [{ at: at(9, 5, 6), before: { project: 0, start: at(15), end: startOfDay(DAY6) }, after: { project: 0, start: at(15), end: at(17, 30) } }],
+  };
+  assert.equal(describeEdit(record.edits[0], record.names, clock), 'Changed Email 15:00 – 0:00 to 15:00 – 17:30');
+  assert.equal(describeEdit({ ...record.edits[0], after: null }, record.names, clock), 'Deleted Email 15:00 – 0:00');
+  assert.equal(timelineAsText(DAY5, record, 'Thu', clock), [
+    'Thu',
+    '15:00\t17:30\tEmail\t2:30:00',
+    '2026-11-06 9:05\tChanged Email 15:00 – 0:00 to 15:00 – 17:30',
+  ].join('\n'));
+});
+
+test('time fields', () => {
+  assert.equal(timeField(at(8, 7)), '08:07');
+  assert.equal(timeOnDay(DAY5, '17:30'), at(17, 30));
+  assert.equal(timeOnDay(DAY5, '00:00'), startOfDay(DAY5));
+  assert.equal(timeOnDay(DAY5, '00:00', true), startOfDay(DAY6));
+  assert.ok(Number.isNaN(timeOnDay(DAY5, '')));
 });

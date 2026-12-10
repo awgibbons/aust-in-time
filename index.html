@@ -117,6 +117,24 @@
     </div>
   </dialog>
 
+  <dialog id="stretch-dialog">
+    <div class="sheet">
+      <h2 id="stretch-title" tabindex="-1" autofocus>Fix this stretch</h2>
+      <div id="stretch-day" class="label"></div>
+      <div id="stretch-chips" class="chips"></div>
+      <div class="fields">
+        <label>Started <input type="time" id="stretch-start"></label>
+        <label>Stopped <input type="time" id="stretch-end"></label>
+      </div>
+      <div id="stretch-error" class="error" hidden></div>
+      <button type="button" class="outlined danger" id="stretch-delete">Delete stretch</button>
+      <div class="actions">
+        <button type="button" class="text" id="stretch-cancel">Cancel</button>
+        <button type="button" class="text" id="stretch-save">Save</button>
+      </div>
+    </div>
+  </dialog>
+
   <div id="toast" class="toast" role="status" hidden></div>
 </body>
 </html>

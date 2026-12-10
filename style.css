@@ -61,6 +61,7 @@ button.text { color: var(--accent); font-weight: 500; padding: 10px 8px; border-
 button.text:active:not(:disabled) { background: rgba(135, 207, 249, 0.12); }
 button.filled { background: var(--accent); color: var(--on-accent); font-weight: 500; padding: 10px 24px; border-radius: 20px; width: 100%; }
 button.outlined { border: 1px solid var(--outline); color: var(--accent); font-weight: 500; padding: 10px 20px; border-radius: 20px; }
+button.outlined.danger { color: var(--error); }
 
 /* The ten project buttons. Idle: a dark tint of the project's color. Running: the full color. */
 .grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: repeat(5, 1fr); gap: 12px; }
@@ -101,11 +102,12 @@ button.outlined { border: 1px solid var(--outline); color: var(--accent); font-w
 .swatches { display: flex; flex-wrap: wrap; gap: 12px; }
 
 label { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--muted); flex: 1; min-width: 0; }
-input:not([type]) {
+input:not([type]), input[type="time"] {
   font: inherit; font-size: 16px; color: var(--text); background: transparent;
   border: 1px solid var(--outline); border-radius: 6px; padding: 12px; width: 100%; min-width: 0;
 }
-input:not([type]):focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+input[type="time"] { min-height: 48px; -webkit-appearance: none; appearance: none; text-align: left; }
+input:not([type]):focus, input[type="time"]:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 input.invalid { border-color: var(--error); }
 input::placeholder { color: var(--outline); }
 
@@ -140,6 +142,8 @@ input::placeholder { color: var(--outline); }
 .stretch { display: flex; align-items: center; gap: 12px; }
 .stretch .time { font-variant-numeric: tabular-nums; }
 .stretch .when, .stretch.gap, .change .at { color: var(--muted); font-size: 14px; }
+.stretch.opens { cursor: pointer; border-radius: 8px; margin: -4px -8px; padding: 4px 8px; }
+.stretch.opens:active { background: var(--card); }
 .change { display: flex; gap: 12px; align-items: baseline; }
 .change .at { flex: none; font-variant-numeric: tabular-nums; }
 

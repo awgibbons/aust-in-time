@@ -40,13 +40,16 @@ export function startOfDay(day, offset = 0) {
  *   has `from` null and a `delta` that can be negative; a move is recorded once, with
  *   `project` the one that received the time and `from` the one that gave it.
  * So for every project: total = its segments + deltas it received - deltas moved out of it.
+ * - `edits`: { at, before, after } for each stretch fixed by hand afterwards: `before` is the
+ *   stretch as it was, `after` what it became, or null if it was deleted. The stretch and the
+ *   total change together, so the sum above still holds.
  *
  * `history` maps a finished day to its totals, segments, adjustments, and the project
  * names as they were that day.
  */
 export function freshData(now) {
   return {
-    v: 2,
+    v: 3,
     day: dayOf(now),
     totals: zeros(),
     running: null,
@@ -54,6 +57,7 @@ export function freshData(now) {
     started: 0,
     segments: [],
     adjustments: [],
+    edits: [],
     names: blanks(),
     colors: blanks(),
     history: {},
@@ -86,6 +90,7 @@ export function todayRecord(data, now) {
     totals: data.totals.map((_, i) => elapsed(data, i, now)),
     segments: segmentsAt(data, now),
     adjustments: data.adjustments,
+    edits: data.edits,
   };
 }
 
@@ -106,6 +111,7 @@ export function rollover(data, now) {
       finished.totals = finished.totals.map((t, i) => t + earlier.totals[i]);
       finished.segments = [...earlier.segments, ...finished.segments];
       finished.adjustments = [...earlier.adjustments, ...finished.adjustments];
+      finished.edits = [...earlier.edits, ...finished.edits];
     }
     history = { ...history, [data.day]: finished };
   }
@@ -118,6 +124,7 @@ export function rollover(data, now) {
     started: data.running === null ? 0 : Math.max(data.started, midnight),
     segments: [],
     adjustments: [],
+    edits: [],
     history,
   };
 }
@@ -164,6 +171,96 @@ export function transfer(data, from, to, millis, now) {
     ...withElapsed(taken, to, elapsed(taken, to, now) + amount, now),
     adjustments: [...data.adjustments, { at: now, project: to, delta: amount, from }],
   };
+}
+
+const sameStretch = (a, b) => a.project === b.project && a.start === b.start && a.end === b.end;
+const copyStretch = (s) => ({ project: s.project, start: s.start, end: s.end });
+
+/** The stretches and totals a day's edits work on: today's live fields, or the day's record in history. */
+function editableDay(data, day) {
+  if (day === data.day) return data;
+  return Object.hasOwn(data.history, day) ? data.history[day] : null;
+}
+
+/**
+ * Why a finished stretch on [day] can't be changed to [change] ({ project, start, end }), in
+ * words, or null if it can. [change] null means deleting it. The running stretch is not one of
+ * a day's stretches yet, so it can't be changed until its timer stops.
+ */
+export function stretchProblem(data, day, original, change, now, clock = clockTime) {
+  const record = editableDay(data, day);
+  if (!record) return 'Nothing is saved for this day.';
+  const index = record.segments.findIndex((s) => sameStretch(s, original));
+  if (index === -1) return 'This stretch has changed since you opened it. Close and try again.';
+  if (change === null) return null;
+  const { project, start, end } = change;
+  if (!Number.isInteger(project) || project < 0 || project >= PROJECT_COUNT) return 'Pick a project.';
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return 'It has to stop after it starts.';
+  if (start < startOfDay(day) || end > startOfDay(day, 1)) return 'It has to stay within this day.';
+  if (day === data.day) {
+    if (data.running !== null && end > data.started) {
+      return `It would overlap the timer running since ${clock(data.started)}.`;
+    }
+    if (end > now) return "It can't stop later than now.";
+  }
+  const names = day === data.day ? data.names.map((_, i) => displayName(data, i)) : record.names;
+  const overlap = record.segments.find((s, i) => i !== index && s.start < end && start < s.end);
+  if (overlap) {
+    return `It would overlap ${names[overlap.project].trim()}, ${clock(overlap.start)} – ${clock(overlap.end)}.`;
+  }
+  return null;
+}
+
+/**
+ * A finished stretch on [day] changed to [change], or deleted when [change] is null. The day's
+ * totals follow it, and the edit is noted. Returns the same data when the change isn't allowed
+ * (see stretchProblem).
+ */
+export function editStretch(data, day, original, change, now) {
+  if (stretchProblem(data, day, original, change, now, String) !== null) return data;
+  const record = editableDay(data, day);
+  const index = record.segments.findIndex((s) => sameStretch(s, original));
+  const before = record.segments[index];
+  const after = change === null ? null : copyStretch(change);
+  const segments = record.segments.slice();
+  const totals = record.totals.slice();
+  // Time taken off by hand earlier can leave less than the stretch: a total never goes below zero.
+  totals[before.project] = Math.max(0, totals[before.project] - (before.end - before.start));
+  if (after) {
+    segments[index] = after;
+    totals[after.project] += after.end - after.start;
+  } else {
+    segments.splice(index, 1);
+  }
+  const changed = { segments, totals, edits: [...record.edits, { at: now, before: copyStretch(before), after }] };
+  if (day === data.day) return { ...data, ...changed };
+  return { ...data, history: { ...data.history, [day]: { ...record, ...changed } } };
+}
+
+/** A stretch fixed by hand, in words. */
+export function describeEdit(edit, names, clock = clockTime) {
+  const span = (s) => `${clock(s.start)} – ${clock(s.end)}`;
+  const { before, after } = edit;
+  const was = `${names[before.project].trim()} ${span(before)}`;
+  if (after === null) return `Deleted ${was}`;
+  if (after.project === before.project) return `Changed ${was} to ${span(after)}`;
+  return `Changed ${was} to ${names[after.project].trim()} ${span(after)}`;
+}
+
+/** A time of day ("HH:MM", as a time field gives it) on [day]. "00:00" is the day's end when [isEnd]. */
+export function timeOnDay(day, hhmm, isEnd = false) {
+  const match = /^(\d{2}):(\d{2})/.exec(hhmm);
+  if (!match) return NaN;
+  const [h, m] = [Number(match[1]), Number(match[2])];
+  if (isEnd && h === 0 && m === 0) return startOfDay(day, 1);
+  const [y, mo, d] = day.split('-').map(Number);
+  return new Date(y, mo - 1, d, h, m).getTime();
+}
+
+/** A timestamp as a time field writes it: "08:47", 24-hour. */
+export function timeField(ms) {
+  const d = new Date(ms);
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 /** A day's lines in order: each stretch, with a gap (project null) wherever at least [minGap] passed between two. */
@@ -265,12 +362,16 @@ export function timelineAsText(day, record, label = dayLabel(day), clock = clock
     lines.push(`${clock(s.start)}\t${clock(s.end)}\t${record.names[s.project].trim()}\t${formatDuration(s.end - s.start)}`);
   }
   for (const a of record.adjustments) lines.push(`${clock(a.at)}\t${describe(a, record.names)}`);
+  // A past day's stretch fixed on a later day: that day's date goes first.
+  const when = (ms) => (dayOf(ms) === day ? clock(ms) : `${dayOf(ms)} ${clock(ms)}`);
+  for (const e of record.edits ?? []) lines.push(`${when(e.at)}\t${describeEdit(e, record.names, clock)}`);
   return lines.join('\n');
 }
 
 /**
  * Stored or imported data made safe to use: anything missing or malformed falls back to empty.
- * Data from earlier versions is brought up to date: those had eight projects and no timeline.
+ * Data from earlier versions is brought up to date: those had eight projects and no timeline,
+ * and then no edits to stretches.
  */
 export function normalize(raw, now) {
   const base = freshData(now);
@@ -284,10 +385,12 @@ export function normalize(raw, now) {
   const text = (s) => typeof s === 'string';
   const color = (s) => s === '' || /^#[0-9a-f]{6}$/i.test(s);
   const project = (n) => Number.isInteger(n) && n >= 0 && n < PROJECT_COUNT;
-  const segments = (a) =>
+  const stretch = (s) => s && project(s.project) && Number.isFinite(s.start) && Number.isFinite(s.end) && s.end >= s.start;
+  const segments = (a) => (Array.isArray(a) ? a : []).filter(stretch).map(copyStretch);
+  const edits = (a) =>
     (Array.isArray(a) ? a : [])
-      .filter((s) => s && project(s.project) && Number.isFinite(s.start) && Number.isFinite(s.end) && s.end >= s.start)
-      .map((s) => ({ project: s.project, start: s.start, end: s.end }));
+      .filter((e) => e && Number.isFinite(e.at) && stretch(e.before) && (e.after == null || stretch(e.after)))
+      .map((e) => ({ at: e.at, before: copyStretch(e.before), after: e.after == null ? null : copyStretch(e.after) }));
   const adjustments = (a) =>
     (Array.isArray(a) ? a : [])
       .filter((x) => x && Number.isFinite(x.at) && project(x.project) && Number.isFinite(x.delta) && (x.from == null || project(x.from)))
@@ -299,13 +402,15 @@ export function normalize(raw, now) {
     const totals = list(record.totals, duration, 0);
     const names = list(record.names, text, '');
     if (!totals || !names) continue;
-    history[day] = { names, totals, segments: segments(record.segments), adjustments: adjustments(record.adjustments) };
+    history[day] = {
+      names, totals, segments: segments(record.segments), adjustments: adjustments(record.adjustments), edits: edits(record.edits),
+    };
   }
   const running = project(raw.running) && Number.isFinite(raw.since) ? raw.running : null;
   // A timer already running when the timeline arrived: the best known start is `since`.
   const started = Number.isFinite(raw.started) && raw.started > 0 ? raw.started : raw.since;
   return {
-    v: 2,
+    v: 3,
     day: text(raw.day) && DAY_PATTERN.test(raw.day) ? raw.day : base.day,
     totals: list(raw.totals, duration, 0) ?? base.totals,
     running,
@@ -313,6 +418,7 @@ export function normalize(raw, now) {
     started: running === null ? 0 : started,
     segments: segments(raw.segments),
     adjustments: adjustments(raw.adjustments),
+    edits: edits(raw.edits),
     names: list(raw.names, text, '') ?? base.names,
     colors: list(raw.colors, color, '') ?? base.colors,
     history,
