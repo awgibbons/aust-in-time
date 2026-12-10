@@ -182,50 +182,92 @@ function editableDay(data, day) {
   return Object.hasOwn(data.history, day) ? data.history[day] : null;
 }
 
+const minuteOf = (ms) => Math.floor(ms / 60_000);
+
+/**
+ * [change] with a newly typed start or stop moved onto the edge of a neighbouring stretch when
+ * both fall in the same minute. Stretches are kept to the second but time fields only show
+ * minutes: typing 11:30 to meet a stretch that ended at 11:30:40 means meeting it, not
+ * overlapping it by 40 seconds. A time left as it was is not moved.
+ */
+function snapped(data, day, record, index, original, change) {
+  const others = record.segments.filter((_, i) => i !== index);
+  const ends = others.map((s) => s.end);
+  const starts = others.map((s) => s.start);
+  if (day === data.day && data.running !== null) starts.push(data.started);
+  const snap = (ms, edges) => edges.find((edge) => minuteOf(edge) === minuteOf(ms)) ?? ms;
+  return {
+    ...change,
+    start: change.start === original.start ? change.start : snap(change.start, ends),
+    end: change.end === original.end ? change.end : snap(change.end, starts),
+  };
+}
+
+/** A day's stretch and the change asked for, checked: { record, index, change }, or { problem }. */
+function checkedStretch(data, day, original, wanted, now, clock) {
+  const record = editableDay(data, day);
+  if (!record) return { problem: 'Nothing is saved for this day.' };
+  const index = record.segments.findIndex((s) => sameStretch(s, original));
+  if (index === -1) return { problem: 'This stretch has changed since you opened it. Close and try again.' };
+  const names = day === data.day ? data.names.map((_, i) => displayName(data, i)) : record.names;
+  // Time moved away or taken off by hand comes out of the project's total, not out of any one
+  // stretch, so what is left of the total has to cover what comes off the stretch.
+  const before = record.segments[index];
+  const left = (change) => {
+    const kept = change !== null && change.project === before.project ? change.end - change.start : 0;
+    return record.totals[before.project] - (before.end - before.start) + kept;
+  };
+  const belowZero = () => {
+    const name = names[before.project].trim();
+    return `Some of ${name}'s time was moved away or taken off by hand, so this would leave ${name} below zero.`;
+  };
+  if (wanted === null) return left(null) < 0 ? { problem: belowZero() } : { record, index, change: null };
+  if (!Number.isInteger(wanted.project) || wanted.project < 0 || wanted.project >= PROJECT_COUNT) {
+    return { problem: 'Pick a project.' };
+  }
+  if (!Number.isFinite(wanted.start) || !Number.isFinite(wanted.end)) return { problem: 'Enter both times.' };
+  const change = snapped(data, day, record, index, original, wanted);
+  const { start, end } = change;
+  if (end <= start) return { problem: 'It has to stop after it starts.' };
+  if (start < startOfDay(day) || end > startOfDay(day, 1)) return { problem: 'It has to stay within this day.' };
+  if (day === data.day) {
+    if (data.running !== null && end > data.started) {
+      return { problem: `It would overlap the timer running since ${clock(data.started)}.` };
+    }
+    if (end > now) return { problem: "It can't stop later than now." };
+  }
+  const overlap = record.segments.find((s, i) => i !== index && s.start < end && start < s.end);
+  if (overlap) {
+    return { problem: `It would overlap ${names[overlap.project].trim()}, ${clock(overlap.start)} – ${clock(overlap.end)}.` };
+  }
+  if (left(change) < 0) return { problem: belowZero() };
+  return { record, index, change };
+}
+
 /**
  * Why a finished stretch on [day] can't be changed to [change] ({ project, start, end }), in
  * words, or null if it can. [change] null means deleting it. The running stretch is not one of
  * a day's stretches yet, so it can't be changed until its timer stops.
  */
 export function stretchProblem(data, day, original, change, now, clock = clockTime) {
-  const record = editableDay(data, day);
-  if (!record) return 'Nothing is saved for this day.';
-  const index = record.segments.findIndex((s) => sameStretch(s, original));
-  if (index === -1) return 'This stretch has changed since you opened it. Close and try again.';
-  if (change === null) return null;
-  const { project, start, end } = change;
-  if (!Number.isInteger(project) || project < 0 || project >= PROJECT_COUNT) return 'Pick a project.';
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return 'It has to stop after it starts.';
-  if (start < startOfDay(day) || end > startOfDay(day, 1)) return 'It has to stay within this day.';
-  if (day === data.day) {
-    if (data.running !== null && end > data.started) {
-      return `It would overlap the timer running since ${clock(data.started)}.`;
-    }
-    if (end > now) return "It can't stop later than now.";
-  }
-  const names = day === data.day ? data.names.map((_, i) => displayName(data, i)) : record.names;
-  const overlap = record.segments.find((s, i) => i !== index && s.start < end && start < s.end);
-  if (overlap) {
-    return `It would overlap ${names[overlap.project].trim()}, ${clock(overlap.start)} – ${clock(overlap.end)}.`;
-  }
-  return null;
+  return checkedStretch(data, day, original, change, now, clock).problem ?? null;
 }
 
 /**
  * A finished stretch on [day] changed to [change], or deleted when [change] is null. The day's
- * totals follow it, and the edit is noted. Returns the same data when the change isn't allowed
+ * totals follow it, and the edit is noted. A typed time in the same minute as a neighbouring
+ * stretch's edge is moved onto it. Returns the same data when the change isn't allowed
  * (see stretchProblem).
  */
 export function editStretch(data, day, original, change, now) {
-  if (stretchProblem(data, day, original, change, now, String) !== null) return data;
-  const record = editableDay(data, day);
-  const index = record.segments.findIndex((s) => sameStretch(s, original));
+  const checked = checkedStretch(data, day, original, change, now, String);
+  if (checked.problem) return data;
+  const { record, index } = checked;
   const before = record.segments[index];
-  const after = change === null ? null : copyStretch(change);
+  const after = checked.change === null ? null : copyStretch(checked.change);
   const segments = record.segments.slice();
   const totals = record.totals.slice();
-  // Time taken off by hand earlier can leave less than the stretch: a total never goes below zero.
-  totals[before.project] = Math.max(0, totals[before.project] - (before.end - before.start));
+  totals[before.project] -= before.end - before.start;
   if (after) {
     segments[index] = after;
     totals[after.project] += after.end - after.start;

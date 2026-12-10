@@ -412,11 +412,51 @@ test('totals still equal the stretches plus the changes made by hand after fixin
   assert.equal(offTimeline(record), 0);
 });
 
-test('deleting a stretch never takes a total below zero', () => {
-  let d = tap(tap(freshData(at(9)), 0, at(9)), 0, at(12));
-  d = setElapsed(d, 0, HOUR, at(12));
-  d = editStretch(d, DAY5, { project: 0, start: at(9), end: at(12) }, null, at(13));
-  assert.equal(elapsed(d, 0, at(13)), 0);
+test('a stretch edit that would leave a project below zero is refused', () => {
+  // Email ran 9-10, then 30 minutes of it were moved to Calls.
+  let d = tap(tap(freshData(at(9)), 0, at(9)), 0, at(10));
+  d = transfer(d, 0, 1, 30 * MIN, at(10, 30));
+  d = { ...d, names: names('Email', 'Calls', 'Client') };
+  const stretch = { project: 0, start: at(9), end: at(10) };
+  const message = "Some of Email's time was moved away or taken off by hand, so this would leave Email below zero.";
+  assert.equal(stretchProblem(d, DAY5, stretch, { ...stretch, project: 2 }, at(11), clock), message);
+  assert.equal(stretchProblem(d, DAY5, stretch, null, at(11), clock), message);
+  assert.equal(stretchProblem(d, DAY5, stretch, { ...stretch, end: at(9, 20) }, at(11), clock), message);
+  assert.equal(editStretch(d, DAY5, stretch, { ...stretch, project: 2 }, at(11)), d);
+  // Keeping at least the 30 minutes that were moved is fine, and the day's total doesn't grow.
+  const shorter = editStretch(d, DAY5, stretch, { ...stretch, end: at(9, 40) }, at(11));
+  assert.equal(elapsed(shorter, 0, at(11)), 10 * MIN);
+  assert.equal(total(shorter, at(11)), 40 * MIN);
+  // Time taken off by hand counts the same way.
+  const cut = setElapsed(tap(tap(freshData(at(9)), 0, at(9)), 0, at(12)), 0, HOUR, at(12));
+  assert.equal(editStretch(cut, DAY5, { project: 0, start: at(9), end: at(12) }, null, at(13)), cut);
+});
+
+test('a typed time in the same minute as a neighbouring stretch meets it exactly', () => {
+  let d = tap(freshData(at(9)), 0, at(9));
+  d = tap(d, 0, at(11, 30) + 40_000); // Email 9:00 – 11:30:40
+  d = tap(tap(d, 1, at(12)), 1, at(13)); // Calls 12:00 – 13:00
+  d = tap(d, 2, at(14) + 15_000); // Client running since 14:00:15
+  d = { ...d, names: names('Email', 'Calls', 'Client') };
+  const calls = { project: 1, start: at(12), end: at(13) };
+  // Typed 11:30 and 14:00: they meet Email and the running timer instead of overlapping them by seconds.
+  d = editStretch(d, DAY5, calls, { project: 1, start: at(11, 30), end: at(14) }, at(15));
+  const met = { project: 1, start: at(11, 30) + 40_000, end: at(14) + 15_000 };
+  assert.deepEqual(d.segments[1], met);
+  assert.deepEqual(d.edits[0].after, met);
+  assert.equal(elapsed(d, 1, at(15)), met.end - met.start);
+  // A minute earlier really does overlap.
+  assert.match(stretchProblem(d, DAY5, met, { ...met, start: at(11, 29) }, at(15), clock), /overlap Email/);
+  // A time left as it was keeps its seconds.
+  const email = d.segments[0];
+  d = editStretch(d, DAY5, email, { ...email, start: at(9, 15) }, at(15));
+  assert.deepEqual(d.segments[0], { project: 0, start: at(9, 15), end: at(11, 30) + 40_000 });
+});
+
+test('an empty time field asks for both times', () => {
+  const d = tap(tap(freshData(at(9)), 0, at(9)), 0, at(10));
+  const stretch = { project: 0, start: at(9), end: at(10) };
+  assert.equal(stretchProblem(d, DAY5, stretch, { ...stretch, end: timeOnDay(DAY5, '') }, at(11), clock), 'Enter both times.');
 });
 
 test('edits are kept by saving, backups and older data', () => {

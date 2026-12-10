@@ -1,10 +1,10 @@
 // Service worker: keeps the app working offline, and handles the notification's Stop button.
 // The ?v= makes an updated worker fetch these, not reuse copies the browser still holds
 // from the previous version. Change it together with CACHE.
-import { normalize, rollover, stop } from './core.js?v=3';
-import { load, save } from './store.js?v=3';
+import { normalize, rollover, stop } from './core.js?v=4';
+import { load, save } from './store.js?v=4';
 
-const CACHE = 'aust-in-time-v3';
+const CACHE = 'aust-in-time-v4';
 const ASSETS = [
   './', 'style.css', 'app.js', 'core.js', 'store.js', 'manifest.webmanifest',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png',
