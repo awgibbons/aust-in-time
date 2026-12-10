@@ -1,8 +1,9 @@
 // The page: draws the data, turns taps into changes, saves after every change.
 import {
-  DEFAULT_COLOR, PALETTE, PROJECT_COUNT, clockTime, dayAsText, dayLabel, describe, displayName, elapsed,
-  exportBackup, formatDuration, freshData, minutesOf, normalize, offTimeline, parseBackup, rollover, setElapsed,
-  tap, timelineAsText, timelineAxis, timelineRows, todayRecord, total, transfer,
+  DEFAULT_COLOR, PALETTE, PROJECT_COUNT, clockTime, dayAsText, dayLabel, dayOf, describe, describeEdit, displayName,
+  editStretch, elapsed, exportBackup, formatDuration, freshData, minutesOf, normalize, offTimeline, parseBackup,
+  rollover, setElapsed, stretchProblem, tap, timeField, timeOnDay, timelineAsText, timelineAxis, timelineRows,
+  todayRecord, total, transfer,
 } from './core.js';
 import { load, onExternalChange, save } from './store.js';
 
@@ -276,7 +277,8 @@ function renderDay() {
       copyText(timelineAsText(shownDay, shownDay === data.day ? todayRecord(data, Date.now()) : record));
     });
     head.append(el('h2', 'grow', 'Timeline'), copy);
-    body.append(head);
+    body.append(head, el('p', 'note', 'Tap a stretch to fix its times or delete it.'));
+    const day = shownDay;
     rows.forEach((row, i) => {
       const line = el('div', 'stretch');
       lastTime = el('span', 'time', formatDuration(row.end - row.start));
@@ -293,18 +295,34 @@ function renderDay() {
           el('div', 'when', `${clockTime(row.start)} – ${untilNow ? 'now' : clockTime(row.end)}`),
         );
         line.append(dot, what, lastTime);
+        const stretch = { project: row.project, start: row.start, end: row.end };
+        const open = untilNow
+          ? () => toast('Stop the timer to change this one')
+          : () => openStretchDialog(day, stretch, record.names);
+        line.classList.add('opens');
+        line.tabIndex = 0;
+        line.addEventListener('click', open);
+        line.addEventListener('keydown', (e) => { if (e.key === 'Enter') open(); });
       }
       body.append(line);
     });
   }
 
-  if (record.adjustments.length > 0) {
+  // A past day's stretch fixed on a later day: the change shows that day's date as well.
+  const when = (ms) => dayOf(ms) === shownDay
+    ? clockTime(ms)
+    : `${new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}, ${clockTime(ms)}`;
+  const changes = [
+    ...record.adjustments.map((a) => ({ at: a.at, text: describe(a, record.names) })),
+    ...record.edits.map((e) => ({ at: e.at, text: describeEdit(e, record.names) })),
+  ].sort((a, b) => a.at - b.at);
+  if (changes.length > 0) {
     const head = el('div', 'section-head');
     head.append(el('h2', 'grow', 'Changed by hand'));
     body.append(head);
-    for (const a of record.adjustments) {
+    for (const c of changes) {
       const line = el('div', 'change');
-      line.append(el('span', 'at', clockTime(a.at)), el('span', 'grow', describe(a, record.names)));
+      line.append(el('span', 'at', when(c.at)), el('span', 'grow', c.text));
       body.append(line);
     }
   }
@@ -469,8 +487,82 @@ function openColorDialog(project) {
 }
 $('color-cancel').addEventListener('click', () => colorDialog.close());
 
+// ---------- fixing a stretch on the timeline: its project, start and stop, or deleting it ----------
+
+const stretchDialog = $('stretch-dialog');
+const stretchStart = $('stretch-start');
+const stretchEnd = $('stretch-end');
+/** What the open dialog changes: { day, original, names, project }. */
+let fixing = null;
+
+function openStretchDialog(day, original, names) {
+  fixing = { day, original, names, project: original.project };
+  $('stretch-day').textContent = dayLabel(day);
+  stretchStart.value = timeField(original.start);
+  stretchEnd.value = timeField(original.end);
+  const chips = $('stretch-chips');
+  chips.replaceChildren();
+  projects.forEach((project) => {
+    const chip = el('button', 'chip');
+    chip.type = 'button';
+    const dot = el('span', 'dot');
+    paint(dot, colorOf(project));
+    chip.append(dot, el('span', null, names[project].trim() || `Project ${project + 1}`));
+    chip.classList.toggle('selected', project === original.project);
+    chip.addEventListener('click', () => {
+      fixing.project = project;
+      [...chips.children].forEach((c) => c.classList.toggle('selected', c === chip));
+      checkStretchDialog();
+    });
+    chips.append(chip);
+  });
+  checkStretchDialog();
+  stretchDialog.showModal();
+}
+
+/** The stretch as the dialog has it. A field left as it was keeps its exact time, seconds included. */
+function stretchChange() {
+  const { day, original, project } = fixing;
+  const start = stretchStart.value === timeField(original.start) ? original.start : timeOnDay(day, stretchStart.value);
+  const end = stretchEnd.value === timeField(original.end) ? original.end : timeOnDay(day, stretchEnd.value, true);
+  return { project, start, end };
+}
+
+function checkStretchDialog() {
+  const { day, original } = fixing;
+  const change = stretchChange();
+  const unchanged = change.project === original.project && change.start === original.start && change.end === original.end;
+  const problem = unchanged ? null : stretchProblem(data, day, original, change, Date.now());
+  $('stretch-error').textContent = problem ?? '';
+  $('stretch-error').hidden = problem === null;
+  $('stretch-save').disabled = unchanged || problem !== null;
+}
+
+/** Applies a change to the stretch being fixed (null deletes it), or says why it couldn't. */
+function fixStretch(change) {
+  const { day, original } = fixing;
+  act((d, now) => {
+    const next = editStretch(d, day, original, change, now);
+    if (next === d) toast(stretchProblem(d, day, original, change, now) ?? "That stretch couldn't be changed");
+    return next;
+  });
+  stretchDialog.close();
+}
+
+for (const input of [stretchStart, stretchEnd]) {
+  input.addEventListener('input', checkStretchDialog);
+  input.addEventListener('change', checkStretchDialog);
+}
+$('stretch-save').addEventListener('click', () => fixStretch(stretchChange()));
+$('stretch-delete').addEventListener('click', () => {
+  const { original, names } = fixing;
+  const what = `${names[original.project].trim()}, ${clockTime(original.start)} – ${clockTime(original.end)}`;
+  if (confirm(`Delete ${what}? Its time comes off the day's total.`)) fixStretch(null);
+});
+$('stretch-cancel').addEventListener('click', () => stretchDialog.close());
+
 // A tap on the dimmed area around a dialog closes it.
-for (const dialog of [timeDialog, colorDialog]) {
+for (const dialog of [timeDialog, colorDialog, stretchDialog]) {
   dialog.addEventListener('click', (e) => { if (e.target === dialog) dialog.close(); });
 }
 
